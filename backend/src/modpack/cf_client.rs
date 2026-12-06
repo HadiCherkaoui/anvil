@@ -90,9 +90,12 @@ const CF_API: &str = "https://api.curseforge.com/v1";
 /// Minecraft game id on `CurseForge` — used to scope project searches.
 const MINECRAFT_GAME_ID: u32 = 432;
 
-/// `CurseForge` class id for Minecraft modpacks. Without this filter
+/// `CurseForge` class id for Minecraft modpacks. Without a class filter
 /// `/mods/search` returns mods, modpacks, worlds and resource packs mixed.
-const MODPACK_CLASS_ID: u32 = 4471;
+pub const MODPACK_CLASS_ID: u32 = 4471;
+
+/// `CurseForge` class id for individual Minecraft mods.
+pub const MOD_CLASS_ID: u32 = 6;
 
 /// File-list cache TTL.
 const CACHE_TTL: Duration = Duration::from_hours(1);
@@ -327,28 +330,43 @@ impl CurseForgeClient {
         Ok(wrap.data)
     }
 
-    /// Searches `CurseForge` modpacks by free-text query. Returns up to
-    /// `page_size` hits starting at `index`, sorted by `CurseForge`'s
-    /// default ranking (popularity-weighted).
+    /// Searches `CurseForge` projects of one class by free-text query.
+    ///
+    /// Returns up to `page_size` hits starting at `index`, in `CurseForge`'s
+    /// default (popularity-weighted) ranking. `class_id` is
+    /// [`MODPACK_CLASS_ID`] or [`MOD_CLASS_ID`]; `game_version` and
+    /// `mod_loader` (the `CurseForge` `modLoaderType` id) narrow the hits
+    /// when set.
     ///
     /// # Errors
     ///
     /// Returns an error if the upstream call fails or the response shape
     /// is not what we expect.
-    pub async fn search(&self, query: &str, page_size: u32, index: u32) -> Result<Vec<CfProject>> {
+    pub async fn search(
+        &self,
+        query: &str,
+        class_id: u32,
+        game_version: Option<&str>,
+        mod_loader: Option<u8>,
+        page_size: u32,
+        index: u32,
+    ) -> Result<Vec<CfProject>> {
         let url = format!("{CF_API}/mods/search");
-        let game_id_s = MINECRAFT_GAME_ID.to_string();
-        let class_id_s = MODPACK_CLASS_ID.to_string();
-        let page_size_s = page_size.to_string();
-        let index_s = index.to_string();
+        let mut params: Vec<(&str, String)> = vec![
+            ("gameId", MINECRAFT_GAME_ID.to_string()),
+            ("classId", class_id.to_string()),
+            ("searchFilter", query.to_owned()),
+            ("pageSize", page_size.to_string()),
+            ("index", index.to_string()),
+        ];
+        if let Some(v) = game_version {
+            params.push(("gameVersion", v.to_owned()));
+        }
+        if let Some(l) = mod_loader {
+            params.push(("modLoaderType", l.to_string()));
+        }
         let resp = with_retry(&self.inner.http, || {
-            self.inner.http.get(&url).query(&[
-                ("gameId", game_id_s.as_str()),
-                ("classId", class_id_s.as_str()),
-                ("searchFilter", query),
-                ("pageSize", page_size_s.as_str()),
-                ("index", index_s.as_str()),
-            ])
+            self.inner.http.get(&url).query(&params)
         })
         .await?;
         if !resp.status().is_success() {

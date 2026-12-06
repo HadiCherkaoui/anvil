@@ -252,9 +252,9 @@ pub fn parse_neoforge(xml: &str) -> Result<LoaderVersions> {
 /// Parses a Forge `maven-metadata.xml` and groups loader versions by the MC
 /// version they target.
 ///
-/// Forge versions look like `<mc>-<loader>` (e.g. `1.21.4-54.1.0`); the full
-/// string is what `FORGE_VERSION` consumes downstream, so we keep the raw
-/// `<version>` text.
+/// Forge versions look like `<mc>-<loader>` (e.g. `1.21.4-54.1.0`). The raw
+/// `<version>` text is kept; the modded provider strips the `<mc>-` prefix
+/// when it emits `FORGE_VERSION`.
 ///
 /// # Errors
 ///

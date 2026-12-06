@@ -19,7 +19,7 @@ use serde_json::json;
 use tracing::{Level, event};
 
 use crate::AppState;
-use crate::k8s_patches::{patch_statefulset_env, with_properties_env};
+use crate::k8s_patches::{patch_statefulset_env, patch_statefulset_image, with_properties_env};
 use crate::modpack::guard::{UpdateGuard, record_terminal, set_update_error};
 use crate::modpack::jobs::{BACKUP_KEEP_COUNT, build_backup_job, build_restore_job};
 use crate::modpack::orchestrator::{
@@ -35,6 +35,7 @@ use crate::routes::servers::create::insert_audit;
 #[derive(Debug)]
 struct RollbackContext {
     old_env: Vec<EnvVar>,
+    old_image: String,
     old_mc: String,
     old_source_config: String,
     backup_ts: i64,
@@ -292,11 +293,12 @@ async fn run_inner(
 
     // Snapshot the live `mc` container env BEFORE swap so rollback has a
     // deterministic target to revert to.
-    let old_env = fetch_current_env(state, server_id)
+    let (old_env, old_image) = fetch_current_env(state, server_id)
         .await
         .map_err(FsmError::Pre)?;
     let ctx = RollbackContext {
         old_env,
+        old_image,
         old_mc,
         old_source_config: source_config.clone(),
         backup_ts,
@@ -405,8 +407,8 @@ async fn fetch_source(pool: &sqlx::SqlitePool, server_id: &str) -> Result<Source
     })
 }
 
-/// Reads the live `mc` container env from the per-server `StatefulSet`.
-async fn fetch_current_env(state: &AppState, server_id: &str) -> Result<Vec<EnvVar>> {
+/// Reads the live `mc` container env and image from the per-server `StatefulSet`.
+async fn fetch_current_env(state: &AppState, server_id: &str) -> Result<(Vec<EnvVar>, String)> {
     let api: Api<StatefulSet> = Api::namespaced(state.kube.clone(), &state.mc_namespace);
     let resource_name = format!("mc-{server_id}");
     let ss = api
@@ -422,7 +424,10 @@ async fn fetch_current_env(state: &AppState, server_id: &str) -> Result<Vec<EnvV
         .iter()
         .find(|c| c.name == "mc")
         .ok_or_else(|| anyhow!("mc container not found in {resource_name}"))?;
-    Ok(mc.env.clone().unwrap_or_default())
+    Ok((
+        mc.env.clone().unwrap_or_default(),
+        mc.image.clone().unwrap_or_default(),
+    ))
 }
 
 /// Updates the persisted `source_config` (and `mc_version` column) for the
@@ -492,6 +497,8 @@ async fn apply_swap(
 
     let new_env = with_properties_env(&state.pool, server_id, &new_env).await?;
     patch_statefulset_env(&state.kube, &state.mc_namespace, server_id, &new_env).await?;
+    let image = crate::k8s_builders::itzg_image_for_mc(&state.mc_itzg_image, new_mc);
+    patch_statefulset_image(&state.kube, &state.mc_namespace, server_id, &image).await?;
     Ok(boot_timeout)
 }
 
@@ -541,6 +548,10 @@ async fn rollback(state: &AppState, server_id: &str, ctx: &RollbackContext) -> R
     // user's overrides (SSA owns the env list by entry name).
     let old_env = with_properties_env(&state.pool, server_id, &ctx.old_env).await?;
     patch_statefulset_env(&state.kube, &state.mc_namespace, server_id, &old_env).await?;
+    if !ctx.old_image.is_empty() {
+        patch_statefulset_image(&state.kube, &state.mc_namespace, server_id, &ctx.old_image)
+            .await?;
+    }
 
     // Revert SQLite row.
     sqlx::query("UPDATE servers SET mc_version = ?, source_config = ? WHERE id = ?")

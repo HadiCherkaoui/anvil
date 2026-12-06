@@ -105,6 +105,48 @@ pub async fn patch_statefulset_env(
     Ok(())
 }
 
+/// Server-side-applies the `mc` container's image on a managed `StatefulSet`.
+///
+/// Uses its own field manager so it never claims or releases the `env`
+/// entries [`patch_statefulset_env`] owns, and env applies never drop the
+/// image.
+///
+/// # Errors
+///
+/// Returns the `kube::Error` raised by the underlying `patch` call.
+pub async fn patch_statefulset_image(
+    client: &kube::Client,
+    ns: &str,
+    server_id: &str,
+    image: &str,
+) -> Result<()> {
+    let stsets: Api<StatefulSet> = Api::namespaced(client.clone(), ns);
+    let resource_name = format!("mc-{server_id}");
+    let apply = json!({
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": { "name": resource_name },
+        "spec": {
+            "template": {
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "mc",
+                            "image": image,
+                        }
+                    ]
+                }
+            }
+        }
+    });
+    let pp = PatchParams::apply("anvil-image").force();
+    stsets
+        .patch(&resource_name, &pp, &Patch::Apply(&apply))
+        .await
+        .with_context(|| format!("patching image on StatefulSet {resource_name}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -55,7 +55,8 @@ pub struct BuildParams<'a> {
     /// `extra_env`. Not enforced as a k8s resource constraint; see the
     /// container builder for why.
     pub memory_mi: i64,
-    /// Container image. Sourced from `mcDefaults.itzgImage` in the chart.
+    /// Container image: `mcDefaults.itzgImage`, re-tagged per MC version by
+    /// [`itzg_image_for_mc`].
     pub image: &'a str,
     /// Container command override; `None` lets the image entrypoint run.
     pub command: Option<&'a [String]>,
@@ -503,6 +504,33 @@ pub fn build_files_helper_pod(
         }),
         status: None,
     }
+}
+
+/// Picks the itzg image for a Minecraft version from the configured one.
+///
+/// Releases below 1.17 get the `java8` tag and releases below 1.20.5 get
+/// `java17`, because their loaders (Forge in particular) fail on newer
+/// JVMs. Every other version, any non-release string (a modpack name), and
+/// a digest-pinned `base` keep `base` unchanged.
+pub fn itzg_image_for_mc(base: &str, mc_version: &str) -> String {
+    let parts: Vec<u32> = mc_version
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .unwrap_or_default();
+    let tag = match parts.as_slice() {
+        [1, minor, ..] if *minor < 17 => "java8",
+        [1, minor, rest @ ..] if (*minor, rest.first().copied().unwrap_or(0)) < (20, 5) => "java17",
+        _ => return base.to_owned(),
+    };
+    if base.contains('@') {
+        return base.to_owned();
+    }
+    let repo = match base.rfind(':') {
+        Some(i) if !base[i..].contains('/') => &base[..i],
+        _ => base,
+    };
+    format!("{repo}:{tag}")
 }
 
 #[cfg(test)]
@@ -1072,5 +1100,36 @@ mod tests {
         p.storage_class = None;
         let pvc = build_data_pvc(&p);
         assert!(pvc.spec.unwrap().storage_class_name.is_none());
+    }
+
+    #[test]
+    fn itzg_image_for_mc_picks_java_by_release() {
+        let base = "itzg/minecraft-server:java25";
+        assert_eq!(
+            itzg_image_for_mc(base, "1.20.1"),
+            "itzg/minecraft-server:java17"
+        );
+        assert_eq!(
+            itzg_image_for_mc(base, "1.20.4"),
+            "itzg/minecraft-server:java17"
+        );
+        assert_eq!(
+            itzg_image_for_mc(base, "1.16.5"),
+            "itzg/minecraft-server:java8"
+        );
+        assert_eq!(itzg_image_for_mc(base, "1.20.5"), base);
+        assert_eq!(itzg_image_for_mc(base, "1.21.4"), base);
+        assert_eq!(itzg_image_for_mc(base, "26.3"), base);
+        assert_eq!(itzg_image_for_mc(base, "All the Mods 11-0.16.0-beta"), base);
+        assert_eq!(
+            itzg_image_for_mc("itzg/minecraft-server", "1.20.1"),
+            "itzg/minecraft-server:java17"
+        );
+        assert_eq!(
+            itzg_image_for_mc("reg:5000/itzg/minecraft-server", "1.20.1"),
+            "reg:5000/itzg/minecraft-server:java17"
+        );
+        let pinned = "itzg/minecraft-server@sha256:beef";
+        assert_eq!(itzg_image_for_mc(pinned, "1.20.1"), pinned);
     }
 }

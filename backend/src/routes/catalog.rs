@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 use crate::error::AppError;
-use crate::modpack::cf_client::{CfFile, CfProject};
+use crate::modpack::cf_client::{CfFile, CfProject, MOD_CLASS_ID, MODPACK_CLASS_ID};
 use crate::modpack::mr_client::{MrFile, MrSearchHit, MrVersion, SearchQuery};
 use crate::validation::{
     validate_catalog_provider, validate_modrinth_id_or_slug, validate_runtime,
@@ -127,13 +127,24 @@ pub async fn search(
         Err(e) => tracing::warn!(error = %e, "modrinth search failed"),
     }
 
-    // CurseForge — only for modpacks, only when configured. Full-text
-    // search via /mods/search?searchFilter=...&classId=4471 (modpacks).
-    if p.kind == "modpack"
+    // CurseForge — modpacks and mods, only when configured.
+    let cf_class = match p.kind.as_str() {
+        "modpack" => Some(MODPACK_CLASS_ID),
+        "mod" => Some(MOD_CLASS_ID),
+        _ => None,
+    };
+    if let Some(class_id) = cf_class
         && let Some(cf) = state.cf_client.as_ref()
     {
-        match cf.search(&p.q, limit, offset).await {
-            Ok(hits) => results.extend(hits.into_iter().map(cf_project_to_catalog)),
+        let mod_loader = p.loader.as_deref().and_then(cf_loader_name_to_id);
+        match cf
+            .search(&p.q, class_id, p.mc.as_deref(), mod_loader, limit, offset)
+            .await
+        {
+            Ok(hits) => results.extend(
+                hits.into_iter()
+                    .map(|h| cf_project_to_catalog(h, p.kind.as_str())),
+            ),
             Err(e) => tracing::warn!(error = %e, "curseforge search failed"),
         }
     }
@@ -249,7 +260,23 @@ pub async fn versions(
                     code: "cf_unavailable",
                     message: format!("curseforge list_files: {e}"),
                 })?;
-            files.iter().map(cf_file_to_catalog).collect()
+            // A file without a download URL (project opted out of API
+            // distribution) can't be installed as a single mod, so loader-
+            // filtered (mod) listings drop it; modpack listings keep it.
+            files
+                .iter()
+                .filter(|f| p.loader.is_none() || f.download_url.is_some())
+                .map(cf_file_to_catalog)
+                .filter(|v| {
+                    p.loader
+                        .as_deref()
+                        .is_none_or(|l| v.loaders.is_empty() || v.loaders.iter().any(|x| x == l))
+                })
+                .filter(|v| {
+                    p.mc.as_deref()
+                        .is_none_or(|mc| v.game_versions.iter().any(|x| x == mc))
+                })
+                .collect()
         }
         _ => unreachable!("validated above"),
     };
@@ -284,7 +311,7 @@ fn modrinth_hit_to_catalog(h: MrSearchHit) -> CatalogHit {
     }
 }
 
-fn cf_project_to_catalog(p: CfProject) -> CatalogHit {
+fn cf_project_to_catalog(p: CfProject, project_type: &str) -> CatalogHit {
     use std::collections::BTreeSet;
 
     let mut loaders: BTreeSet<&'static str> = BTreeSet::new();
@@ -307,7 +334,7 @@ fn cf_project_to_catalog(p: CfProject) -> CatalogHit {
         icon_url: p.logo.map(|l| l.url),
         downloads: p.download_count,
         follows: p.thumbs_up_count,
-        project_type: "modpack".to_owned(),
+        project_type: project_type.to_owned(),
         loaders: loaders.into_iter().map(str::to_owned).collect(),
         game_versions: game_versions.into_iter().collect(),
         author: p.authors.into_iter().next().map(|a| a.name),
@@ -325,6 +352,16 @@ fn cf_loader_id_to_name(id: u8) -> Option<&'static str> {
         4 => Some("fabric"),
         5 => Some("quilt"),
         6 => Some("neoforge"),
+        _ => None,
+    }
+}
+
+fn cf_loader_name_to_id(name: &str) -> Option<u8> {
+    match name {
+        "forge" => Some(1),
+        "fabric" => Some(4),
+        "quilt" => Some(5),
+        "neoforge" => Some(6),
         _ => None,
     }
 }
@@ -363,7 +400,11 @@ fn cf_file_to_catalog(f: &CfFile) -> CatalogVersion {
         loaders: loaders.into_iter().map(|l| l.to_lowercase()).collect(),
         game_versions,
         date_published: f.file_date.clone(),
-        primary_filename: f.display_name.clone(),
+        primary_filename: if f.file_name.is_empty() {
+            f.display_name.clone()
+        } else {
+            f.file_name.clone()
+        },
         primary_url: f.download_url.clone().unwrap_or_default(),
         primary_sha512: None,
     }

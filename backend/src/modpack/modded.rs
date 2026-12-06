@@ -190,9 +190,13 @@ impl ModpackProvider for ModdedRuntime {
         env.extend(build_memory_env(ctx.memory_mi));
         match self.config.runtime {
             Runtime::Fabric => {}
+            // Stored as maven's `<mc>-<forge>`; mc-image-helper only accepts
+            // the bare `<forge>` part.
             Runtime::Forge => env.push(env_kv(
                 "FORGE_VERSION",
-                self.config.loader_version.as_deref().unwrap_or("LATEST"),
+                self.config.loader_version.as_deref().map_or("LATEST", |v| {
+                    v.split_once('-').map_or(v, |(_, forge)| forge)
+                }),
             )),
             Runtime::NeoForge => env.push(env_kv(
                 "NEOFORGE_VERSION",
@@ -355,7 +359,7 @@ mod tests {
         let r = ModdedRuntime::new(cfg_with(Runtime::Forge, Some("1.21.4-54.1.0")));
         let env = r.extra_env(&ctx());
         let v = env.iter().find(|e| e.name == "FORGE_VERSION").unwrap();
-        assert_eq!(v.value.as_deref(), Some("1.21.4-54.1.0"));
+        assert_eq!(v.value.as_deref(), Some("54.1.0"));
     }
 
     #[test]

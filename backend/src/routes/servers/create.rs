@@ -332,13 +332,14 @@ pub async fn handle(
     let mut extra_env = resolved.provider.extra_env(&ctx);
     extra_env.extend(properties.to_env());
     let command_owned = resolved.provider.launch_command();
+    let image = crate::k8s_builders::itzg_image_for_mc(&state.mc_itzg_image, &resolved.mc_version);
     let build_params = BuildParams {
         id: &id,
         name: &name,
         namespace: &state.mc_namespace,
         mc_version: &resolved.mc_version,
         memory_mi,
-        image: state.mc_itzg_image.as_str(),
+        image: &image,
         command: command_owned.as_deref(),
         extra_env: &extra_env,
         timezone: state.mc_timezone.as_str(),
