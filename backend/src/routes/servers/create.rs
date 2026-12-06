@@ -37,7 +37,7 @@ use crate::k8s_builders::{
     build_statefulset, rcon_password,
 };
 use crate::modpack::curseforge::{AutoUpdateMode, Channel, Config as CfConfig};
-use crate::modpack::dep_resolver::{ResolveContext, resolve_required};
+use crate::modpack::dep_resolver::{ResolveContext, entry_aliases, resolve_required};
 use crate::modpack::guard::UpdateGuard;
 use crate::modpack::modded::{Config as ModdedConfig, ModEntry, ModdedRuntime, PendingOp, Runtime};
 use crate::modpack::modrinth::{Config as MrPackConfig, ModrinthServerPack};
@@ -700,6 +700,7 @@ async fn resolve_initial_extras(
         cf: state.cf_client.as_deref(),
         mr: state.mr_client.as_ref(),
     };
+    let mut known_aliases: HashSet<String> = seeds.iter().flat_map(entry_aliases).collect();
     let mut extras: Vec<ModEntry> = Vec::new();
     for seed in seeds {
         let mut ctx = ResolveContext {
@@ -707,12 +708,14 @@ async fn resolve_initial_extras(
             loader,
             installed: HashSet::new(),
             pending: pending.clone(),
+            known_aliases: known_aliases.clone(),
         };
         match resolve_required(seed, &mut ctx, &http).await {
             Ok(deps) => {
                 for dep in deps {
                     let key = (dep.provider.clone(), dep.project_id.clone());
                     if pending.insert(key) {
+                        known_aliases.extend(entry_aliases(&dep));
                         extras.push(dep);
                     }
                 }

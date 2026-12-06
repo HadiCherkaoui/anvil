@@ -31,7 +31,7 @@ use std::collections::HashSet;
 use crate::AppState;
 use crate::error::AppError;
 use crate::modpack::ModpackHttp;
-use crate::modpack::dep_resolver::{ResolveContext, resolve_required};
+use crate::modpack::dep_resolver::{ResolveContext, entry_aliases, resolve_required};
 use crate::modpack::guard::{UpdateGuard, recent_terminal};
 use crate::modpack::modded::ModEntry;
 use crate::modpack::mods_apply::{self, SyncTarget};
@@ -179,12 +179,20 @@ async fn resolve_for_add(state: &AppState, cfg: &PaperConfig, seed: &ModEntry) -
         .map(|p| (p.provider.clone(), p.project_id.clone()))
         .collect();
     pending.insert((seed.provider.clone(), seed.project_id.clone()));
+    let known_aliases: HashSet<String> = cfg
+        .plugins
+        .iter()
+        .chain(&cfg.pending_plugins)
+        .chain(std::iter::once(seed))
+        .flat_map(entry_aliases)
+        .collect();
 
     let mut ctx = ResolveContext {
         mc_version: &cfg.mc_version,
         loader: "paper",
         installed,
         pending,
+        known_aliases,
     };
     let http = ModpackHttp {
         cf: state.cf_client.as_deref(),

@@ -37,13 +37,35 @@ const MAX_DEPTH: usize = 5;
 
 /// Per-resolution state: server target + what the resolver should treat as
 /// already-known. `installed` holds keys for mods already in `cfg.mods`;
-/// `pending` holds keys for mods queued in `cfg.pending` as Add ops.
+/// `pending` holds keys for mods queued in `cfg.pending` as Add ops;
+/// `known_aliases` holds [`entry_aliases`] of both, so a dep already present
+/// from the other provider is not added twice.
 #[derive(Debug)]
 pub struct ResolveContext<'a> {
     pub mc_version: &'a str,
     pub loader: &'a str,
     pub installed: HashSet<(String, String)>,
     pub pending: HashSet<(String, String)>,
+    pub known_aliases: HashSet<String>,
+}
+
+/// Provider-independent identity keys for a mod entry.
+///
+/// The same mod uploaded to Modrinth and `CurseForge` has different project
+/// ids but usually the same jar filename and project name. Returns the
+/// lowercased filename and the project name reduced to lowercase ASCII
+/// alphanumerics, each prefixed so the two kinds never collide.
+pub fn entry_aliases(e: &ModEntry) -> [String; 2] {
+    let name: String = e
+        .project_name
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    [
+        format!("file:{}", e.filename.to_lowercase()),
+        format!("name:{name}"),
+    ]
 }
 
 /// Resolves the transitive required dependencies of `seed`.
@@ -123,6 +145,11 @@ pub async fn resolve_required(
                     continue;
                 }
             };
+            let aliases = entry_aliases(&entry);
+            if aliases.iter().any(|a| ctx.known_aliases.contains(a)) {
+                continue;
+            }
+            ctx.known_aliases.extend(aliases);
             ctx.pending.insert(key);
             out.push(entry.clone());
             queue.push_back((entry, depth + 1));
@@ -208,4 +235,67 @@ async fn resolve_one_modrinth(
         download_url: primary.url.clone(),
         sha512: primary.hashes.sha512.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(provider: &str, id: &str, name: &str, filename: &str) -> ModEntry {
+        ModEntry {
+            provider: provider.to_owned(),
+            project_id: id.to_owned(),
+            project_slug: id.to_owned(),
+            project_name: name.to_owned(),
+            version_id: "v".to_owned(),
+            version_name: "v".to_owned(),
+            filename: filename.to_owned(),
+            download_url: "https://cdn.modrinth.com/x.jar".to_owned(),
+            sha512: None,
+        }
+    }
+
+    #[test]
+    fn aliases_match_same_mod_across_providers() {
+        let cf = entry(
+            "curseforge",
+            "388172",
+            "GeckoLib",
+            "geckolib-forge-1.20.1-4.8.6.jar",
+        );
+        let mr = entry(
+            "modrinth",
+            "8BmcQJ2H",
+            "Geckolib",
+            "geckolib-forge-1.20.1-4.8.5.jar",
+        );
+        let cf_a = entry_aliases(&cf);
+        assert!(entry_aliases(&mr).iter().any(|a| cf_a.contains(a)));
+    }
+
+    #[test]
+    fn aliases_match_same_filename_with_different_names() {
+        let a = entry("curseforge", "1", "Sophisticated Core", "sc-1.0.jar");
+        let b = entry("modrinth", "x", "SophisticatedCore (Forge)", "SC-1.0.jar");
+        let a_al = entry_aliases(&a);
+        assert!(entry_aliases(&b).iter().any(|k| a_al.contains(k)));
+    }
+
+    #[test]
+    fn aliases_differ_for_different_mods() {
+        let a = entry(
+            "modrinth",
+            "1",
+            "Farmer's Delight",
+            "FarmersDelight-1.20.1-1.3.4.jar",
+        );
+        let b = entry(
+            "modrinth",
+            "2",
+            "Brewin' And Chewin'",
+            "BrewinAndChewin-1.20.1-3.2.1.jar",
+        );
+        let a_al = entry_aliases(&a);
+        assert!(!entry_aliases(&b).iter().any(|k| a_al.contains(k)));
+    }
 }
