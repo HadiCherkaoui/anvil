@@ -358,10 +358,10 @@ pub async fn handle_get(
 
     // run_rcon_batch contractually returns 4 outputs in the requested
     // order. Defensively guard against a future API change.
-    let online = outs.first().map(String::as_str).unwrap_or_default();
-    let whitelist = outs.get(1).map(String::as_str).unwrap_or_default();
-    let banlist_p = outs.get(2).map(String::as_str).unwrap_or_default();
-    let banlist_i = outs.get(3).map(String::as_str).unwrap_or_default();
+    let online = outs.first().map_or_default(String::as_str);
+    let whitelist = outs.get(1).map_or_default(String::as_str);
+    let banlist_p = outs.get(2).map_or_default(String::as_str);
+    let banlist_i = outs.get(3).map_or_default(String::as_str);
 
     let online_dto: OnlinePlayersDto = players::parse_list_output(online).into();
     let whitelist_v: Vec<String> = players::parse_whitelist_output(whitelist);

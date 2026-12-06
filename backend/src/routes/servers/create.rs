@@ -751,7 +751,7 @@ async fn resolve_paper(
         });
     }
 
-    let initial_plugins = paper_cfg.map(|p| p.initial_plugins).unwrap_or_default();
+    let initial_plugins = paper_cfg.map_or_default(|p| p.initial_plugins);
     for p in &initial_plugins {
         validate_mod_filename(&p.filename)?;
     }

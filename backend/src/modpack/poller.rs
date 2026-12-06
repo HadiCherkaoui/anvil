@@ -132,14 +132,11 @@ async fn tick(state: &AppState) -> anyhow::Result<()> {
         // CF persists `current_version_id` as a JSON number (u32 file id),
         // Modrinth as a string (8-char base62 version id). Normalise both
         // to a string for comparison against `latest.id`.
-        let current_id_str: String = cfg
-            .get("current_version_id")
-            .map(|v| match v {
-                Value::Number(n) => n.to_string(),
-                Value::String(s) => s.clone(),
-                _ => String::new(),
-            })
-            .unwrap_or_default();
+        let current_id_str: String = cfg.get("current_version_id").map_or_default(|v| match v {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ => String::new(),
+        });
         let auto_mode = cfg
             .get("auto_update_mode")
             .and_then(Value::as_str)
@@ -147,13 +144,12 @@ async fn tick(state: &AppState) -> anyhow::Result<()> {
         let skip_list: Vec<String> = cfg
             .get("version_skip")
             .and_then(Value::as_array)
-            .map(|a| {
+            .map_or_default(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         let skipped = skip_list
             .iter()

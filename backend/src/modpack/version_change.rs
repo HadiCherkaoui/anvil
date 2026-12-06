@@ -417,8 +417,7 @@ async fn fetch_current_env(state: &AppState, server_id: &str) -> Result<Vec<EnvV
         .spec
         .as_ref()
         .and_then(|s| s.template.spec.as_ref())
-        .map(|s| s.containers.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|s| s.containers.as_slice());
     let mc = containers
         .iter()
         .find(|c| c.name == "mc")

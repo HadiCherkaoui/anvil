@@ -256,10 +256,7 @@ impl OidcState {
 
 fn extract_identity(claims: &CoreIdTokenClaims) -> ExchangedIdentity {
     let sub = claims.subject().as_str().to_owned();
-    let email = claims
-        .email()
-        .map(|e| e.as_str().to_owned())
-        .unwrap_or_default();
+    let email = claims.email().map_or_default(|e| e.as_str().to_owned());
     let name = claims
         .name()
         .and_then(|n| n.get(None))

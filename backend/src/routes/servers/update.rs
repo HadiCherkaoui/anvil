@@ -61,7 +61,7 @@ pub async fn handle(
     State(state): State<AppState>,
     body: Option<Json<UpdateRequest>>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
-    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let req = body.map_or_default(|Json(r)| r);
 
     let row: Option<(String,)> = sqlx::query_as("SELECT source_kind FROM servers WHERE id = ?")
         .bind(&id)
