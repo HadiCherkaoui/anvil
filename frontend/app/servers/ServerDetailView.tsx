@@ -91,10 +91,16 @@ type LoadState =
 	| { kind: "error"; message: string };
 
 export function ServerDetailView(): ReactElement {
+	const name = useSearchParams().get("name");
+	// Keyed by name so nothing from the previous server (detail, open sheets,
+	// tab-local state) survives a switch to another one.
+	return <ServerDetailPanel key={name ?? ""} name={name} />;
+}
+
+function ServerDetailPanel({ name }: { name: string | null }): ReactElement {
 	const router = useRouter();
 	const search = useSearchParams();
 	const toast = useToast();
-	const name = search.get("name");
 	const tabParam = search.get("tab") ?? "overview";
 	const tab: TabId = isTabId(tabParam) ? tabParam : "overview";
 

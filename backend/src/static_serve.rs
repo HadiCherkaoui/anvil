@@ -19,9 +19,9 @@
 //! (`compile_error!`); enabling neither is allowed and means the static
 //! routes are absent — used by `cargo test`.
 //!
-//! In every flavour, any GET that doesn't match a real asset falls back to
-//! `index.html` so client-side routing in the SPA keeps working on direct
-//! deep-links (e.g. `/servers/smp`).
+//! In every flavour, a GET for a page URL gets that page's exported HTML
+//! (`/servers?name=smp` gets `servers.html`), and any GET that matches no
+//! file falls back to `index.html`.
 
 #[cfg(all(feature = "serve-dir", feature = "embed"))]
 compile_error!("features `serve-dir` and `embed` are mutually exclusive — pick exactly one");
@@ -49,11 +49,102 @@ fn api_not_found(path: &str) -> axum::response::Response {
         .into_response()
 }
 
+/// Picks the export file that answers `path`, falling back to `index.html`.
+///
+/// `path` has no leading slash. `exists` reports whether the export holds a
+/// file under a given relative path; it is only called for paths made of
+/// plain components, so `..`, drive letters and UNC prefixes never reach the
+/// filesystem. With `trailingSlash: false`, Next.js exports the page
+/// `/servers` as `servers.html`, so reloading a page URL only lands on its
+/// own page through the `.html` candidate.
+#[cfg(any(feature = "serve-dir", feature = "embed", test))]
+fn export_file(path: &str, exists: impl Fn(&str) -> bool) -> String {
+    use std::path::{Component, Path};
+
+    let inside_export = Path::new(path)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    if path.is_empty() || !inside_export {
+        return "index.html".to_owned();
+    }
+    if exists(path) {
+        return path.to_owned();
+    }
+    let page = format!("{path}.html");
+    if exists(&page) {
+        return page;
+    }
+    "index.html".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::export_file;
+
+    /// The page and asset files `pnpm build` writes, as the backend sees them.
+    const EXPORT: [&str; 5] = [
+        "index.html",
+        "servers.html",
+        "servers/new.html",
+        "servers/__next._tree.txt",
+        "_next/static/chunks/app.js",
+    ];
+
+    fn resolve(path: &str) -> String {
+        export_file(path, |p| EXPORT.contains(&p))
+    }
+
+    #[test]
+    fn page_urls_resolve_to_their_own_html() {
+        assert_eq!(resolve("servers"), "servers.html");
+        assert_eq!(resolve("servers/new"), "servers/new.html");
+    }
+
+    #[test]
+    fn existing_files_are_served_as_is() {
+        assert_eq!(
+            resolve("servers/__next._tree.txt"),
+            "servers/__next._tree.txt"
+        );
+        assert_eq!(
+            resolve("_next/static/chunks/app.js"),
+            "_next/static/chunks/app.js"
+        );
+    }
+
+    #[test]
+    fn root_and_unknown_paths_get_the_spa_shell() {
+        assert_eq!(resolve(""), "index.html");
+        assert_eq!(resolve("no/such/page"), "index.html");
+    }
+
+    #[test]
+    fn paths_outside_the_export_are_never_probed() {
+        let probed = std::cell::RefCell::new(Vec::new());
+        let file = export_file("servers/../../Cargo.toml", |p| {
+            probed.borrow_mut().push(p.to_owned());
+            true
+        });
+        assert_eq!(file, "index.html");
+        assert!(probed.borrow().is_empty(), "probed {:?}", probed.borrow());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_and_unc_paths_are_never_probed() {
+        for path in ["C:/Windows/win.ini", r"\\host\share\x"] {
+            assert_eq!(export_file(path, |_| true), "index.html", "{path}");
+        }
+    }
+}
+
 #[cfg(feature = "serve-dir")]
 mod serve_dir_impl {
+    use std::path::Path;
+
     use axum::Router;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, Uri};
     use axum::response::{IntoResponse, Response};
     use tower::util::ServiceExt as _;
     use tower_http::services::{ServeDir, ServeFile};
@@ -61,21 +152,27 @@ mod serve_dir_impl {
     const FRONTEND_OUT: &str = "../frontend/out";
 
     /// Returns a router whose only job is to serve the static frontend
-    /// bundle, falling back to `index.html` for unknown paths so client-side
-    /// SPA routing works on direct URL access.
+    /// bundle: each GET gets the file `export_file` picks.
     ///
-    /// `ServeDir::fallback` (rather than `not_found_service`) preserves the
-    /// inner service's `200 OK` status — the SPA can't render correctly if
-    /// every deep-link reaches the page with a `404` (browser dev tools and
-    /// some kube probes treat it as a real failure). Unknown `/api/*` paths
+    /// `ServeDir::fallback` (rather than `not_found_service`) keeps `200 OK`
+    /// if `ServeDir` still rejects the picked path: the SPA can't render a
+    /// deep link that arrives as a `404` (browser dev tools and some kube
+    /// probes treat it as a real failure). Unknown `/api/*` paths
     /// short-circuit to a JSON 404 instead of being shadowed by `index.html`.
     pub fn router() -> Router {
         Router::new().fallback(api_or_static)
     }
 
-    async fn api_or_static(req: Request<Body>) -> Response {
+    async fn api_or_static(mut req: Request<Body>) -> Response {
         if super::is_api_path(req.uri().path()) {
             return super::api_not_found(req.uri().path());
+        }
+        let root = Path::new(FRONTEND_OUT);
+        let file = super::export_file(req.uri().path().trim_start_matches('/'), |p| {
+            root.join(p).is_file()
+        });
+        if let Ok(uri) = format!("/{file}").parse::<Uri>() {
+            *req.uri_mut() = uri;
         }
         let index = format!("{FRONTEND_OUT}/index.html");
         let svc = ServeDir::new(FRONTEND_OUT).fallback(ServeFile::new(index));
@@ -104,30 +201,24 @@ mod embed_impl {
     #[folder = "../frontend/out"]
     struct Assets;
 
-    /// Returns a router whose fallback resolves any non-API GET to either
-    /// the matching embedded asset or `index.html` (SPA fallback). Unknown
-    /// `/api/*` paths short-circuit to a JSON 404.
+    /// Returns a router whose fallback resolves any non-API GET to the
+    /// matching embedded asset, a page's HTML, or `index.html` (SPA
+    /// fallback). Unknown `/api/*` paths short-circuit to a JSON 404.
     pub fn router() -> Router {
         Router::new().fallback(serve_embedded)
     }
 
-    /// Maps the request URI to an embedded asset, or to `index.html` when
-    /// no asset matches (so client-side routing handles deep-links).
+    /// Maps the request URI to an embedded asset, a page's HTML, or `index.html`.
     async fn serve_embedded(uri: Uri) -> Response {
         let raw_path = uri.path();
         if super::is_api_path(raw_path) {
             return super::api_not_found(raw_path);
         }
-
-        // Strip the leading slash; rust-embed keys are repository-relative
-        // paths without a leading separator.
-        let path = raw_path.trim_start_matches('/');
-
-        if path.is_empty() {
-            return file_response("index.html");
-        }
-
-        Assets::get(path).map_or_else(|| file_response("index.html"), |_| file_response(path))
+        // rust-embed keys are export-relative, without a leading slash.
+        let file = super::export_file(raw_path.trim_start_matches('/'), |p| {
+            Assets::get(p).is_some()
+        });
+        file_response(&file)
     }
 
     /// Builds a 200 response with the embedded asset's bytes and a guessed

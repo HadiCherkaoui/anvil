@@ -97,9 +97,9 @@ export default function HomePage(): ReactElement {
 		<div className="px-6 py-8">
 			<section className="mx-auto max-w-6xl">
 				<header className="mb-6 flex items-baseline justify-between">
-					<p className="font-mono text-[12px] text-text-muted">
+					<div className="font-mono text-[12px] text-text-muted">
 						{summary ?? <Skeleton variant="text" className="h-3 w-64" />}
-					</p>
+					</div>
 					<Button
 						variant="primary"
 						onClick={() => {

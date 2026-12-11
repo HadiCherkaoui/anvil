@@ -41,7 +41,7 @@ pub mod openapi;
 pub mod players;
 pub mod routes;
 pub mod server_properties;
-#[cfg(any(feature = "serve-dir", feature = "embed"))]
+#[cfg(any(feature = "serve-dir", feature = "embed", test))]
 pub mod static_serve;
 pub mod validation;
 pub mod ws;
